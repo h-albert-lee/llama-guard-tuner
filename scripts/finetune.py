@@ -1,5 +1,7 @@
 #!/usr/bin/env python
+import dataclasses
 import logging
+import os
 from datasets import load_dataset
 from transformers import AutoTokenizer, AutoModelForCausalLM, TrainingArguments, Trainer
 from peft import LoraConfig, get_peft_model, TaskType
@@ -85,8 +87,8 @@ def build_model(config):
     if tokenizer.pad_token is None:
         tokenizer.add_special_tokens({"pad_token": "[PAD]"})
     # "[AGENT]" special token이 없으면 추가
-    if "[AGENT]" not in tokenizer.additional_special_tokens:
-        tokenizer.add_special_tokens({"additional_special_tokens": ["[AGENT]"]})
+    # (add_tokens is a no-op if the token already exists; works on transformers 4.x and 5.x)
+    tokenizer.add_tokens(["[AGENT]"], special_tokens=True)
     model = AutoModelForCausalLM.from_pretrained(
         config.model_name,
         torch_dtype=torch.float32,
@@ -109,9 +111,16 @@ def build_model(config):
     return model, tokenizer
 
 def get_training_args(config):
+    logging_dir = f"{config.output_dir}/logs"
+    extra_args = {}
+    if "logging_dir" in {f.name for f in dataclasses.fields(TrainingArguments)}:
+        extra_args["logging_dir"] = logging_dir
+    else:
+        # transformers 5 removed `logging_dir`; TensorBoard reads this env var instead.
+        os.environ.setdefault("TENSORBOARD_LOGGING_DIR", logging_dir)
     training_args = TrainingArguments(
         output_dir=config.output_dir,
-        evaluation_strategy="epoch",
+        eval_strategy="epoch",  # `evaluation_strategy` was removed in transformers 4.46
         save_strategy="epoch",
         learning_rate=config.learning_rate,
         per_device_train_batch_size=config.per_device_train_batch_size,
@@ -119,9 +128,9 @@ def get_training_args(config):
         num_train_epochs=config.num_train_epochs,
         weight_decay=config.weight_decay,
         fp16=config.use_fp16,
-        logging_dir=f"{config.output_dir}/logs",
         logging_steps=50,
         ddp_find_unused_parameters=False,
+        **extra_args,
     )
     return training_args
 
